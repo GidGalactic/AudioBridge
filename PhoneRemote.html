@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AudioBridge Remote</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#111720;color:#eef6fb;accent-color:#49dece}
+*{box-sizing:border-box}
+body{margin:0}
+main{width:min(100%,620px);margin:auto;padding:20px 16px 32px}
+header{padding:22px 20px;background:linear-gradient(125deg,#194851,#302953);border-radius:18px}
+h1,h2,p{margin:0} h1{font-size:1.85rem} h2{font-size:1.16rem}
+#status{margin-top:5px;color:#c0d6e4}
+section{margin-top:20px}
+.channel{background:#1d2735;border:1px solid #344357;border-radius:13px;padding:13px;margin-top:9px}
+.channel label{display:flex;justify-content:space-between;gap:8px}
+output{font-variant-numeric:tabular-nums;color:#baf4ed}
+input{display:block;width:100%;height:34px;margin:0}
+meter{display:block;width:100%;height:11px}
+meter::-webkit-meter-optimum-value{background:#49dece}
+meter::-moz-meter-bar{background:#49dece}
+.heading{display:flex;align-items:center;justify-content:space-between;gap:8px}
+button{font:inherit;color:inherit;background:#27374a;border:1px solid #4b647b;border-radius:10px;min-height:44px;padding:8px 12px;touch-action:manipulation}
+button:active{background:#206662}
+button:disabled,input:disabled{opacity:.45}
+#mute[aria-pressed="true"]{background:#823f49}
+#pads{display:grid;grid-template-columns:repeat(auto-fit,minmax(98px,1fr));gap:9px;margin-top:10px}
+.pad{min-height:90px;overflow-wrap:anywhere;background:linear-gradient(155deg,#26394d,#1b2331)}
+.pad::before{display:block;content:"▶";color:#64dfd3;margin-bottom:7px}
+.media-details{padding:12px 0 0;color:#c0d6e4;overflow-wrap:anywhere} #media-buttons{display:flex;align-items:center;justify-content:center;gap:10px;padding:4px 0 14px}
+#media-buttons button{width:52px;height:46px;font-size:1.3rem;padding:0}
+#media-buttons #media-toggle{width:66px;height:54px;background:#21484f;font-size:1.55rem}
+.media-card{margin-top:15px;background:#1d2735;border:1px solid #344357;border-radius:15px;padding:13px 16px}
+#media-time{display:flex;justify-content:space-between;color:#c0d6e4;font-size:.78rem;font-variant-numeric:tabular-nums} #notice{margin-top:10px;color:#ffc1aa;min-height:1.45em}
+[hidden]{display:none!important}
+</style>
+</head>
+<body><main>
+<header><h1>AudioBridge</h1><p id="status" role="status">Connecting…</p></header>
+<p id="notice" role="status"></p>
+<div id="controls" hidden>
+<section class="media-card" aria-labelledby="media-title">
+<h2 id="media-title">PC media</h2>
+<p class="media-details" id="track" aria-live="polite">Open a player such as YouTube Music on the PC.</p>
+<input type="range" id="media-progress" aria-label="Track position" min="0" max="0" value="0" step="any" disabled>
+<div id="media-time"><span id="media-elapsed">0:00</span><span id="media-duration">0:00</span></div>
+<div id="media-buttons">
+<button id="media-prev" aria-label="Previous track" disabled>&#9198;</button>
+<button id="media-toggle" aria-label="Play" disabled>&#9654;</button>
+<button id="media-next" aria-label="Next track" disabled>&#9197;</button>
+</div>
+</section>
+<section aria-labelledby="mixer-title">
+<div class="heading"><h2 id="mixer-title">Mixer</h2><button id="mute" aria-pressed="false">Mute mix</button></div>
+<div id="channels"></div>
+</section>
+<section aria-labelledby="board-title">
+<div class="heading"><h2 id="board-title">Soundboard</h2><button id="stop">Stop all sounds</button></div>
+<div id="pads"></div>
+</section>
+</div></main>
+<script>
+'use strict';
+const statusLine = document.querySelector('#status');
+const notice = document.querySelector('#notice');
+const controls = document.querySelector('#controls');
+const pads = document.querySelector('#pads');
+const mute = document.querySelector('#mute');
+const stop = document.querySelector('#stop');
+const sessionKey = 'audiobridge-remote';
+let token = sessionStorage.getItem(sessionKey);
+let lastState, timer, padSignature, revision = 0, nextMediaRead = 0, mediaPending = false;
+const previousMedia = document.querySelector('#media-prev');
+const toggleMedia = document.querySelector('#media-toggle');
+const nextMedia = document.querySelector('#media-next');
+const progress = document.querySelector('#media-progress');
+const elapsed = document.querySelector('#media-elapsed');
+const duration = document.querySelector('#media-duration');
+let mediaPlaying = false, seeking = false;
+const clock = seconds => Math.floor(seconds / 60) + ':' + String(Math.floor(seconds % 60)).padStart(2, '0');
+const track = document.querySelector('#track');
+const channels = ['Microphone', 'Application audio', 'Soundboard'].map((name, index) => {
+    const card = document.createElement('div');
+    card.className = 'channel';
+    const label = document.createElement('label');
+    label.htmlFor = 'gain-' + index;
+    const caption = document.createElement('span');
+    caption.textContent = name;
+    const value = document.createElement('output');
+    const slider = document.createElement('input');
+    slider.type = 'range';
+    slider.min = 0;
+    slider.max = 150;
+    slider.id = label.htmlFor;
+    const meter = document.createElement('meter');
+    meter.min = 0;
+    meter.max = 60;
+    meter.setAttribute('aria-label', name + ' peak level');
+    label.append(caption, value);
+    card.append(label, slider, meter);
+    document.querySelector('#channels').append(card);
+    const channel = { slider, value, meter, dragging: false, pending: false };
+    slider.addEventListener('pointerdown', () => { channel.dragging = true; });
+    for (const event of ['pointerup', 'pointercancel', 'blur'])
+        slider.addEventListener(event, () => { channel.dragging = false; });
+    slider.addEventListener('input', () => { value.textContent = slider.value + '%'; });
+    slider.addEventListener('change', async () => {
+        channel.pending = true;
+        try { await send({ action: 'volume', channel: index, value: Number(slider.value) }); }
+        finally { channel.pending = false; }
+    });
+    return channel;
+});
+
+function disconnected(text) {
+    token = null;
+    sessionStorage.removeItem(sessionKey);
+    clearTimeout(timer);
+    statusLine.textContent = text;
+    controls.hidden = true;
+}
+
+async function request(path, body) {
+    const headers = { Authorization: 'Bearer ' + token };
+    if (body) headers['Content-Type'] = 'application/json';
+    return fetch(path, { method: body ? 'POST' : 'GET', headers, body: body && JSON.stringify(body),
+        signal: AbortSignal.timeout(5000), cache: 'no-store' });
+}
+
+async function send(command) {
+    revision++;
+    try {
+        const response = await request('/api/command', command);
+        if (response.status === 401) disconnected('Remote disconnected. Scan a new code on the PC.');
+        else notice.textContent = response.ok ? '' : 'That control is unavailable. Check AudioBridge on the PC.';
+    } catch { notice.textContent = 'Could not reach AudioBridge.'; }
+    finally { revision++; }
+}
+
+mute.addEventListener('click', () => send({ action: 'mute', muted: !lastState.muted }));
+stop.addEventListener('click', () => send({ action: 'stop' }));
+previousMedia.addEventListener('click', () => transport('media-previous'));
+nextMedia.addEventListener('click', () => transport('media-next'));
+toggleMedia.addEventListener('click', () => transport(mediaPlaying ? 'media-pause' : 'media-play'));
+progress.addEventListener('pointerdown', () => { seeking = true; });
+for (const event of ['pointerup', 'pointercancel', 'blur']) {
+    progress.addEventListener(event, () => { seeking = false; });
+}
+progress.addEventListener('input', () => { elapsed.textContent = clock(Number(progress.value)); });
+progress.addEventListener('change', () => transport('media-seek', Number(progress.value)));
+
+async function transport(action, position) {
+    previousMedia.disabled = toggleMedia.disabled = nextMedia.disabled = true;
+    await send({ action, position });
+    nextMediaRead = 0;
+    refreshMedia();
+}
+
+async function refreshMedia() {
+    if (!token || mediaPending || Date.now() < nextMediaRead) return;
+    mediaPending = true;
+    nextMediaRead = Date.now() + 1500;
+    try {
+        const response = await request('/api/media');
+        if (response.status === 404) {
+            track.textContent = 'Reconnect the remote to refresh media controls.';
+            return;
+        }
+        if (!response.ok) return;
+        const { playback } = await response.json();
+        mediaPlaying = playback?.playing ?? false;
+        previousMedia.disabled = !playback?.canPrevious;
+        nextMedia.disabled = !playback?.canNext;
+        toggleMedia.disabled = !(mediaPlaying ? playback?.canPause : playback?.canPlay);
+        toggleMedia.textContent = mediaPlaying ? '\u2161' : '\u25B6';
+        toggleMedia.setAttribute('aria-label', mediaPlaying ? 'Pause' : 'Play');
+        progress.disabled = !playback?.canSeek;
+        if (!seeking) {
+            progress.max = playback?.duration ?? 0;
+            progress.value = playback?.position ?? 0;
+            elapsed.textContent = clock(Number(progress.value));
+            duration.textContent = clock(Number(progress.max));
+        }
+        const description = playback
+            ? [playback.title || 'Windows media', playback.artist, playback.playing ? 'Playing' : 'Paused'].filter(Boolean).join(' · ')
+            : 'Open a player such as YouTube Music on the PC.';
+        if (track.textContent !== description) track.textContent = description;
+    } catch {
+        previousMedia.disabled = toggleMedia.disabled = nextMedia.disabled = progress.disabled = true;
+    } finally { mediaPending = false; }
+}
+
+function render(state) {
+    lastState = state;
+    controls.hidden = false;
+    statusLine.textContent = state.running ? 'Connected · Mixer running' : 'Connected · Start the mixer on the PC';
+    mute.disabled = stop.disabled = !state.running;
+    mute.textContent = state.muted ? 'Unmute mix' : 'Mute mix';
+    mute.setAttribute('aria-pressed', String(state.muted));
+    channels.forEach(({ slider, value, meter, dragging, pending }, i) => {
+        if (!dragging && !pending) {
+            slider.value = state.volumes[i];
+            value.textContent = slider.value + '%';
+        }
+        meter.value = Math.max(0, Math.min(60, 60 + 20 * Math.log10(Math.max(.001, state.levels[i]))));
+    });
+    const signature = JSON.stringify(state.clips);
+    if (signature !== padSignature) {
+        pads.replaceChildren();
+        for (const clip of state.clips) {
+            const pad = document.createElement('button');
+            pad.className = 'pad';
+            pad.textContent = clip.name;
+            pad.addEventListener('click', () => send({ action: 'play', clip: clip.id }));
+            pads.append(pad);
+        }
+        if (!state.clips.length) pads.textContent = 'Add sounds in AudioBridge on the PC.';
+        padSignature = signature;
+    }
+    for (const pad of pads.querySelectorAll('button')) pad.disabled = !state.running;
+}
+
+async function poll() {
+    if (!token) return;
+    const sentAtRevision = revision;
+    try {
+        const response = await request('/api/state');
+        if (response.status === 401) return disconnected('Remote disconnected. Scan a new code on the PC.');
+        if (!response.ok) throw new Error();
+        const state = await response.json();
+        if (sentAtRevision === revision) render(state);
+        refreshMedia();
+    } catch {
+        statusLine.textContent = 'Reconnecting to AudioBridge…';
+    } finally {
+        if (token) timer = setTimeout(poll, document.hidden ? 1500 : 400);
+    }
+}
+
+async function connect() {
+    const code = new URLSearchParams(location.hash.slice(1)).get('pair');
+    if (code) {
+        history.replaceState(null, '', location.pathname);
+        try {
+            const response = await request('/api/pair', { code });
+            if (!response.ok) {
+                if (token) return poll();
+                return disconnected('Pairing code expired or was used. Scan a new code on the PC.');
+            }
+            token = (await response.json()).token;
+            sessionStorage.setItem(sessionKey, token);
+        } catch { return disconnected('Could not reach AudioBridge. Connect to the same network and scan again.'); }
+    }
+    if (token) poll();
+    else disconnected('Scan the QR code from Phone remote in AudioBridge.');
+}
+connect();
+</script>
+</body></html>

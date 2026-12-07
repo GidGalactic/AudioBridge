@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+ <PropertyGroup><OutputType>WinExe</OutputType><ApplicationIcon>AudioBridge.ico</ApplicationIcon><Product>AudioBridge</Product><Description>Audio mixer, soundboard and phone remote</Description><Version>1.0.0</Version><TargetFramework>net10.0-windows10.0.19041.0</TargetFramework><UseWindowsForms>true</UseWindowsForms><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
+ <ItemGroup><PackageReference Include="NAudio" Version="3.3.0" /><PackageReference Include="QRCoder" Version="1.9.0" /></ItemGroup>
+ <ItemGroup><FrameworkReference Include="Microsoft.AspNetCore.App" /><EmbeddedResource Include="PhoneRemote.html" /></ItemGroup>
+</Project>
